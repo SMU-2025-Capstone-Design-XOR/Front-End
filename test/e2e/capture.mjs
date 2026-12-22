@@ -450,6 +450,34 @@ try {
   await waitFor(async () => (await page.text('.tabs')).includes(`삭제된 파일 ${deletedBefore - 1}`), { timeout: 10000 });
   check('되살린 뒤 삭제된 파일 수가 줄어듦', (await page.text('.tabs')).includes(`삭제된 파일 ${deletedBefore - 1}`));
 
+  // ── 8-1c. 영구 삭제: 버전 기록까지 지워지고, 같은 자리에 다시 만들면 버전 번호를 이어 간다 ──
+  await closeToasts(page);
+  const oldToc = path.join(FOLDER, '실험 데이터', '옛 목차.txt');
+  fs.rmSync(oldToc);
+  await waitFor(async () => (await page.text('.table')).includes('옛 목차.txt'), { timeout: 15000, label: '영구 삭제할 파일' });
+  check('삭제된 파일 탭에 자동 영구 삭제까지 남은 기간', (await page.text('.table')).includes('자동 영구 삭제') && (await page.text('.table')).includes('30일 뒤'));
+  const purgeMenu = await page.eval(`(() => { const tr = [...document.querySelectorAll('.table tbody tr')].find(r => r.querySelector('.name')?.textContent.trim() === '옛 목차.txt'); const r = tr.querySelector('.icon-btn').getBoundingClientRect(); return { x: r.x + r.width/2, y: r.y + r.height/2 }; })()`);
+  await page.click(purgeMenu);
+  await page.click('.menu__item', '영구 삭제');
+  await waitFor(() => page.count('.dialog'));
+  check('영구 삭제 확인 창', (await page.text('.dialog')).includes('옛 목차.txt를 영구 삭제할까요?') && (await page.text('.dialog')).includes('되돌릴 수 없습니다'));
+  await page.shot('States-purge-confirm');
+  await page.click('.dialog button', '취소');
+  await sleep(500);
+  check('영구 삭제 취소: 목록에 그대로 남음', (await page.text('.table')).includes('옛 목차.txt'));
+  await page.click(purgeMenu);
+  await page.click('.menu__item', '영구 삭제');
+  await waitFor(() => page.count('.dialog'));
+  await page.click('.dialog button', '영구 삭제');
+  await waitFor(async () => (await page.text('.tabs')).includes(`삭제된 파일 ${deletedBefore - 1}`), { timeout: 10000, label: '영구 삭제' });
+  check('영구 삭제: 목록에서 사라짐', !(await page.text('.table')).includes('옛 목차.txt') && (await page.text('.toast')).includes('영구 삭제했습니다'));
+  fs.writeFileSync(oldToc, '영구 삭제한 뒤 다시 만든 목차\n');
+  await waitFor(() => fs.existsSync(path.join(homeB, '실험 데이터', '옛 목차.txt')) && fs.readFileSync(path.join(homeB, '실험 데이터', '옛 목차.txt'), 'utf8').startsWith('영구 삭제한 뒤'), { timeout: 20000, label: 'B에 다시 만든 파일' });
+  const purgedFile = await page.eval(`(async () => { const t = localStorage.getItem('token'); const u = JSON.parse(atob(t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub; const h = { headers: { Authorization: 'Bearer ' + t } };
+    const base = ${JSON.stringify(API)} + '/users/' + u + '/sync-folders/${folderId}/files'; const f = (await (await fetch(base, h)).json()).find(x => x.relativePath === '실험 데이터/옛 목차.txt');
+    return { version: f.version, versions: (await (await fetch(base + '/' + f.fileId + '/versions', h)).json()).map(v => v.versionNumber) }; })()`);
+  check('영구 삭제한 자리에 다시 만들면 새 버전 하나만 있고 B에도 내려감', purgedFile.version > 1 && purgedFile.versions.length === 1 && purgedFile.versions[0] === purgedFile.version, JSON.stringify(purgedFile));
+
   // ── 8-2. 폴더별 동기화 중지 → 앱을 껐다 켜도 유지 → 다시 시작 ──
   await closeToasts(page);
   await page.click('.brand');

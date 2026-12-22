@@ -52,6 +52,15 @@ export function formatAgo(ms, now = Date.now()) {
   return formatWhen(ms);
 }
 
+/** 자동 영구 삭제까지 남은 기간: "30일 뒤", 하루 이하로 남았으면 "하루 안에", 예정이 없으면 "예정 없음" */
+export function formatPurgeDue(value, now = new Date()) {
+  if (!value) return '예정 없음';
+  const due = new Date(value);
+  if (Number.isNaN(due.getTime())) return '예정 없음';
+  const days = Math.ceil((due - now) / 86400000);
+  return days <= 1 ? '하루 안에' : `${days}일 뒤`;
+}
+
 /** 확인 주기: 15000 → "15초마다", 120000 → "2분마다" */
 export function formatInterval(ms) {
   const sec = Math.round(Number(ms) / 1000);

@@ -384,4 +384,4 @@ button.name-cell {
 .folder-nav__back { gap: 6px; padding: 0 12px 0 10px; }
 
 /* 삭제된 파일 탭: 표 위의 도구 줄 */
-.deleted-tools { display: flex; justify-content: flex-end; }
+.deleted-tools { display: flex; justify-content: flex-end; gap: 8px; }

@@ -10,7 +10,7 @@ import MenuButton from '../components/Menu';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { useSyncStatus } from '../syncStatus';
-import { formatSize, formatWhen, formatFull, josa, parseConflictCopy } from '../format';
+import { formatSize, formatWhen, formatFull, formatPurgeDue, josa, parseConflictCopy } from '../format';
 import { restoreToFolder, saveVersionAs, RestoreError, pausedNote } from '../restore';
 import {
   getSyncFolder,
@@ -18,6 +18,7 @@ import {
   getDeletedFiles,
   getFileVersions,
   deleteFolderFile,
+  purgeDeletedFile,
   getPresignedDownloadUrl,
   getUserIdFromToken,
 } from '../apiService';
@@ -212,7 +213,7 @@ export default function FolderPage() {
     const name = baseOf(file.relativePath);
     const ok = await dialog.confirm({
       title: `${name}${josa(name, '을', '를')} 삭제할까요?`,
-      message: '이 PC와 다른 기기에서 휴지통으로 이동합니다. 버전 기록은 남아 있어 삭제된 파일 탭에서 되살릴 수 있습니다.',
+      message: '이 PC와 다른 기기에서 휴지통으로 이동합니다. 영구 삭제되기 전까지 삭제된 파일 탭에서 되살릴 수 있습니다.',
       confirmLabel: '삭제',
       danger: true,
     });
@@ -242,7 +243,7 @@ export default function FolderPage() {
     const targets = (files || []).filter((f) => f.relativePath.startsWith(`${dirPath}/`));
     const ok = await dialog.confirm({
       title: `${dir.name} 폴더를 삭제할까요?`,
-      message: `안의 파일 ${targets.length}개가 이 PC와 다른 기기에서 휴지통으로 이동합니다. 버전 기록은 남아 있어 삭제된 파일 탭에서 하나씩 되살릴 수 있습니다.`,
+      message: `안의 파일 ${targets.length}개가 이 PC와 다른 기기에서 휴지통으로 이동합니다. 영구 삭제되기 전까지 삭제된 파일 탭에서 되살릴 수 있습니다.`,
       confirmLabel: '삭제',
       danger: true,
     });
@@ -332,6 +333,43 @@ export default function FolderPage() {
     else if (skipped > 0) toast.warn(`${done}개를 되살렸습니다`, `같은 이름의 파일이 이미 있는 ${skipped}개는 건너뛰었습니다.${note}`);
     else toast.success(`${done}개를 되살렸습니다`, note ? `원래 자리에 다시 생겼습니다.${note}` : '원래 자리에 다시 생겼고, 곧 다른 기기에도 내려갑니다.');
   };
+
+  // 영구 삭제: 서버에서 버전 기록까지 지운다. 하나일 때도 여러 개일 때도 이 함수를 쓴다.
+  // 목록을 본 뒤 되살아났거나 버전이 달라진 파일(409)은 지우지 않는다. 이 PC의 휴지통에 있는 파일은 건드리지 않는다.
+  const [purging, setPurging] = useState(false);
+  const handlePurge = async (targets, title) => {
+    const ok = await dialog.confirm({
+      title,
+      message: '서버에 있는 모든 버전이 지워지고 되돌릴 수 없습니다. 이 PC의 휴지통에 있는 파일은 지우지 않습니다.',
+      confirmLabel: '영구 삭제',
+      danger: true,
+    });
+    if (!ok) return;
+    setPurging(true);
+    let done = 0;
+    let kept = 0;
+    let failed = 0;
+    let lastError = '';
+    for (const file of targets) {
+      try {
+        await purgeDeletedFile(id, file.fileId, file.version);
+        done++;
+      } catch (err) {
+        if (err.status === 409) kept++;
+        else {
+          failed++;
+          lastError = err.body?.message || err.message;
+          console.error('영구 삭제 실패:', file.relativePath, err);
+        }
+      }
+    }
+    setPurging(false);
+    if (failed > 0) toast.error('영구 삭제하지 못한 파일이 있습니다', `${done}개를 지웠고 ${failed}개는 실패했습니다. ${lastError}`);
+    else if (kept > 0) toast.warn('영구 삭제하지 않은 파일이 있습니다', `${done}개를 지웠습니다. 그 사이 되살아났거나 바뀐 파일 ${kept}개는 남겼습니다.`);
+    else toast.success('영구 삭제했습니다', targets.length === 1 ? baseOf(targets[0].relativePath) : `파일 ${done}개의 모든 버전을 지웠습니다.`);
+    reload();
+  };
+  const busy = reviving !== null || purging;
 
   // 이 폴더(또는 전체)의 동기화가 멈춰 있는가: 머리 옆에 표시한다
   const [pausedHere, setPausedHere] = useState(false);
@@ -493,11 +531,14 @@ export default function FolderPage() {
           <>
             <div className="banner">
               <Icon name="info" size={18} color="#1D49B5" />
-              <p>삭제한 파일의 버전 기록은 서버에 남아 있습니다. 되살리면 이 폴더에 다시 생기고 다른 기기에도 내려갑니다. 이 PC에서 지운 파일은 휴지통에도 있습니다.</p>
+              <p>삭제한 파일의 버전 기록은 서버에 남아 있어, 되살리면 이 폴더에 다시 생기고 다른 기기에도 내려갑니다. 표시된 기간이 지나면 모든 버전이 자동으로 영구 삭제되고, 그 전에 직접 영구 삭제할 수도 있습니다.</p>
             </div>
             {deleted.length > 1 && (
               <div className="deleted-tools">
-                <button type="button" className="btn btn--sm" disabled={reviving !== null} onClick={() => handleReviveMany(deleted, `삭제된 파일 ${deleted.length}개를 모두`)}>
+                <button type="button" className="btn btn--sm" disabled={busy} onClick={() => handlePurge(deleted, `삭제된 파일 ${deleted.length}개를 모두 영구 삭제할까요?`)}>
+                  모두 영구 삭제
+                </button>
+                <button type="button" className="btn btn--sm" disabled={busy} onClick={() => handleReviveMany(deleted, `삭제된 파일 ${deleted.length}개를 모두`)}>
                   모두 되살리기
                 </button>
               </div>
@@ -510,7 +551,8 @@ export default function FolderPage() {
                     <th scope="col" className="num" style={{ width: 96 }}>크기</th>
                     <th scope="col" style={{ width: 170 }}>마지막 수정</th>
                     <th scope="col" style={{ width: 110 }}>마지막 버전</th>
-                    <th scope="col" style={{ width: 220 }}><span className="sr-only">동작</span></th>
+                    <th scope="col" style={{ width: 130 }}>자동 영구 삭제</th>
+                    <th scope="col" style={{ width: 260 }}><span className="sr-only">동작</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -525,15 +567,24 @@ export default function FolderPage() {
                           </div>
                         </div>
                       </td>
-                      <td /><td /><td />
+                      <td /><td /><td /><td />
                       <td className="actions">
                         <div className="row-actions">
                           <button
-                            type="button" className="btn btn--primary btn--sm" style={{ padding: '0 14px' }} disabled={reviving !== null}
+                            type="button" className="btn btn--primary btn--sm" style={{ padding: '0 14px' }} disabled={busy}
                             onClick={() => handleReviveMany(deleted.filter((f) => f.relativePath.startsWith(`${dir}/`)), `${dir} 폴더의 파일 ${count}개를`)}
                           >
                             폴더 되살리기
                           </button>
+                          <MenuButton
+                            label={`${dir} 폴더 메뉴`} className="icon-btn icon-btn--sm"
+                            items={[{
+                              icon: 'trash', label: '폴더 영구 삭제', danger: true,
+                              onClick: () => handlePurge(deleted.filter((f) => f.relativePath.startsWith(`${dir}/`)), `${dir} 폴더의 삭제된 파일 ${count}개를 영구 삭제할까요?`),
+                            }]}
+                          >
+                            <Icon name="dots" size={18} />
+                          </MenuButton>
                         </div>
                       </td>
                     </tr>
@@ -556,22 +607,32 @@ export default function FolderPage() {
                         <td className="num sub">{formatSize(file.size)}</td>
                         <td className="sub">{formatWhen(file.lastModified)}</td>
                         <td className="ver">v{file.version}</td>
+                        <td className="sub" title={file.purgeDueAt ? formatFull(file.purgeDueAt) : undefined}>{formatPurgeDue(file.purgeDueAt)}</td>
                         <td className="actions">
                           <div className="row-actions">
                             <button type="button" className="btn btn--sm" onClick={() => openVersions(file, true)}>버전 기록</button>
                             <button
                               type="button" className="btn btn--primary btn--sm" style={{ padding: '0 14px' }}
-                              disabled={reviving !== null} onClick={() => handleRevive(file)}
+                              disabled={busy} onClick={() => handleRevive(file)}
                             >
                               되살리기
                             </button>
+                            <MenuButton
+                              label={`${name} 메뉴`} className="icon-btn icon-btn--sm"
+                              items={[{
+                                icon: 'trash', label: '영구 삭제', danger: true,
+                                onClick: () => handlePurge([file], `${name}${josa(name, '을', '를')} 영구 삭제할까요?`),
+                              }]}
+                            >
+                              <Icon name="dots" size={18} />
+                            </MenuButton>
                           </div>
                         </td>
                       </tr>
                     );
                   })}
                   {deleted.length === 0 && (
-                    <tr><td colSpan={5} className="table-empty">삭제된 파일이 없습니다.</td></tr>
+                    <tr><td colSpan={6} className="table-empty">삭제된 파일이 없습니다.</td></tr>
                   )}
                 </tbody>
               </table>
