@@ -389,10 +389,25 @@ export const setVersionNote = async (syncFolderId, fileId, versionNumber, note) 
 
 
 /**
- * 폴더의 삭제된 파일 목록 (툼스톤)
+ * 삭제된 파일의 영구 삭제: 버전 기록까지 지워 되살릴 수 없다
+ * DELETE /users/{userId}/sync-folders/{folderId}/files/{fileId}/purge
+ *
+ * @param {number} baseVersion 목록에서 본 version. 그 사이 되살아났거나 버전이 달라졌으면 409(err.status)
+ */
+export const purgeDeletedFile = async (syncFolderId, fileId, baseVersion) => {
+  const userId = getUserIdFromToken();
+  if (!userId) throw new Error('유효한 토큰이 없습니다.');
+  const url = `${API_BASE}/users/${userId}/sync-folders/${syncFolderId}` +
+              `/files/${encodeURIComponent(fileId)}/purge?baseVersion=${encodeURIComponent(baseVersion)}`;
+  return fetchWithAuth(url, { method: 'DELETE' });
+};
+
+
+/**
+ * 폴더의 삭제된 파일 목록 (툼스톤). 영구 삭제된 파일은 되살릴 수 없으므로 뺀다.
  * GET /users/{userId}/sync-folders/{folderId}/changes?since=0 의 deleted: true 항목이다.
- * 항목: { fileId, relativePath, version, hash, size, deleted, lastModified, deviceId, changeSeq }
- * (삭제한 시각은 응답에 없다. lastModified는 마지막으로 수정한 시각이다.)
+ * 항목: { fileId, relativePath, version, hash, size, deleted, purged, purgeDueAt, lastModified, deviceId, changeSeq }
+ * (삭제한 시각은 응답에 없다. lastModified는 마지막으로 수정한 시각이다. purgeDueAt은 자동 영구 삭제 예정 시각 또는 null)
  */
 export const getDeletedFiles = async (syncFolderId) => {
   const userId = getUserIdFromToken();
@@ -402,5 +417,5 @@ export const getDeletedFiles = async (syncFolderId) => {
     { method: 'GET' }
   );
   const changes = Array.isArray(res?.changes) ? res.changes : [];
-  return changes.filter(c => c.deleted);
+  return changes.filter(c => c.deleted && !c.purged);
 };
